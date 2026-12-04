@@ -38,3 +38,7 @@ Thumbs.db
 desktop.ini
 *.tmp
 .DS_Store
+
+# Provider keys never live in .env files (Helios passes them to the gateway as process env)
+.env
+*.env

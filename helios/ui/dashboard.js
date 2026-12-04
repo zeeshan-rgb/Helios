@@ -306,8 +306,64 @@
       ((L.models || []).some(m => m.offered === false)
         ? `<div class="limfoot" style="color:var(--orange)">A configured model isn't offered by your account — see AI Insights.</div>` : "") +
       `<div class="limfoot">Updated ${hm(L.updated)}${h.at ? ` · engine checked ${hm(h.at)}` : ""}` +
-      (h.ok === false ? `<br>${e(h.detail || "")}` : "") + `</div>`;
+      (h.ok === false ? `<br>${e(h.detail || "")}` : "") + `</div>` +
+      renderAI(L.ai);
   }
+
+  // AI provider section: Helios's provider engine + Antigravity availability. Every number is
+  // Helios's own request log or copied from the local gateway; quotas are never estimated.
+  function renderAI(A) {
+    if (!A) return "";
+    const gw = A.gateway || {}, ag = A.antigravity || {}, ov = A.override || {}, lt = A.last_turn;
+    const on = A.engine === "providers";
+    const pin = ov.model || ov.profile || "auto";
+    const opt = (v, label) => `<option value="${e(v)}"${pin === v ? " selected" : ""}>${e(label)}</option>`;
+    const routes = (A.stats || []).slice(0, 4).map(s =>
+      `<div class="kv" title="${e((s.upstreams || []).join(", ") || "no upstream reported")}${s.last_error ? " | last error: " + e(s.last_error) : ""}">` +
+      `<span>${e(s.route)}</span><b>${Math.round((s.success_rate || 0) * 100)}% of ${s.requests} · ` +
+      `TTFT ${s.ttft_median_ms ?? "—"}/${s.ttft_p95_ms ?? "—"} ms` +
+      (s.failovers ? ` · ${s.failovers} failover` : "") + (s.rate_limited ? ` · ${s.rate_limited}×429` : "") + `</b></div>`).join("");
+    const cool = (A.providers || []).filter(p => p.cooldown_s).map(p => `${p.id} ${p.cooldown_s}s (${p.cooldown_why})`).join(", ");
+    return `<div class="limgroup" id="aisec"><div class="gl">AI provider${on ? "" : " (not the active engine)"}</div>` +
+      `<div class="kv"><span>Gateway</span>${gw.healthy ? `<b class="ok">answering</b>` : `<b class="${on ? "bad" : "na"}">${gw.installed ? "not running" : "not installed"}</b>`}</div>` +
+      `<div class="kv"><span>Keys</span><b>${e((gw.providers_configured || []).join(", ") || "none yet")}</b></div>` +
+      (lt ? `<div class="kv"><span>Last turn</span><b title="${e(lt.upstream_model || "")}">${e(lt.route)}${lt.upstream_model ? " → " + e(lt.upstream_model) : ""}` +
+            `${lt.ok ? "" : " (failed)"}${lt.ttft_ms != null ? ` · ${lt.ttft_ms} ms` : ""}</b></div>` : "") +
+      routes +
+      (cool ? `<div class="kv"><span>Cooling</span><b style="color:var(--orange)">${e(cool)}</b></div>` : "") +
+      `<div class="kv"><span>Model</span><select id="aipin" aria-label="AI model selection" ${on ? "" : "disabled"}>` +
+        opt("auto", "Auto (per message)") + opt("fast", "Fast (free-fast)") + opt("general", "General (free)") + opt("smart", "Smart (free-smart)") +
+        (ov.model ? opt(ov.model, ov.model) : "") + `</select></div>` +
+      `<div class="kv"><span>Antigravity</span><b>${ag.installed ? (ag.enabled ? "available" : "disabled") : "not installed"}` +
+        `${ag.is_engine ? " · active engine" : ""}</b></div>` +
+      `<div class="kv"><span title="Answer with Antigravity only when every provider failed within ${e(ag.fallback_fast_window_s)} s">Fallback</span>` +
+        `<label class="small"><input type="checkbox" id="aifallback" ${ag.fallback ? "checked" : ""} ${ag.installed ? "" : "disabled"}> to Antigravity</label></div>` +
+      `<div class="kv"><span>Gateway</span><span><button class="ghost sm" id="aigwrestart">Restart</button></span></div>` +
+      `<div class="limfoot" title="${e(A.quota_note || "")}">Upstream quotas: not reported · numbers above are Helios's own log</div></div>`;
+  }
+  g("limbody").addEventListener("change", async ev => {
+    try {
+      if (ev.target.id === "aipin") {
+        const v = ev.target.value;
+        await postJSON("/ai/action", ["auto", "fast", "general", "smart"].includes(v)
+          ? { action: "override", profile: v } : { action: "override", model: v });
+        toast(v === "auto" ? "AI model: automatic per message" : `AI pinned to ${v}`);
+      } else if (ev.target.id === "aifallback") {
+        await postJSON("/ai/action", { action: "antigravity", fallback: ev.target.checked });
+        toast(ev.target.checked ? "Antigravity fallback on (fast failures only)" : "Antigravity fallback off");
+      } else return;
+      loadLimits(false);
+    } catch (err) { toast("Couldn't change that: " + err.message, "bad"); loadLimits(false); }
+  });
+  g("limbody").addEventListener("click", async ev => {
+    if (ev.target.id !== "aigwrestart") return;
+    ev.target.disabled = true;
+    try {
+      const r = await postJSON("/ai/action", { action: "gateway", op: "restart" });
+      toast(r.ok ? "AI gateway restarted" : "Gateway didn't start: " + (r.error || "see logs/freellm.log"), r.ok ? "" : "bad");
+    } catch (err) { toast("Couldn't restart: " + err.message, "bad"); }
+    loadLimits(false);
+  });
   g("limrefresh").addEventListener("click", () => loadLimits(true));
   g("limsettings").addEventListener("click", () => g("setbtn").click());
 

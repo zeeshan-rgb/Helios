@@ -409,7 +409,9 @@ def consume_turn(session: AgySession, *, on_token=None, on_tool=None, on_tool_in
         elif kind == "step_update":
             s = ev.get("step_update") or {}
             stype = s.get("step_type")
-            if stype != "user_input" and not gate_checked:
+            # Checked at the first MODEL step. agy 1.5.x emits a system_message step before the
+            # PreInvocation hook runs; counting it killed every run (2026-12-05).
+            if stype not in ("user_input", "system_message") and not gate_checked:
                 gate_checked = True
                 if not session.marker_ok():
                     out["gate_failure"] = "marker"

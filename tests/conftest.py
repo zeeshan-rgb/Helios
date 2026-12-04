@@ -60,6 +60,15 @@ def _no_real_web(monkeypatch):
     monkeypatch.setattr(scraper, "fetch_rendered", offline)
     from helios.prospecting import geo
     monkeypatch.setattr(geo, "_down", {})                # Overpass "recently failed" memory is per test
+    # No real DNS either: the SSRF check resolves hostnames, and a test domain that later starts
+    # resolving to 127.0.0.1 in the real world (glow.in did, 2026-12) would flip test results.
+    # Tests that exercise the resolver pass their own (resolver=...) and still get the real check.
+    import socket
+    from helios.web import policy
+    real = policy._resolves_internal
+    monkeypatch.setattr(policy, "_resolves_internal",
+                        lambda host, resolver=socket.getaddrinfo:
+                        False if resolver is socket.getaddrinfo else real(host, resolver))
 
 
 @pytest.fixture(autouse=True)
@@ -101,6 +110,28 @@ def _no_real_battery(monkeypatch):
     happens to be unplugged. Tests of the power rule pass their own reader."""
     from helios.night_mode import scheduler
     monkeypatch.setattr(scheduler, "battery", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_ai(tmp_path_factory, monkeypatch):
+    """The provider engine never reaches a real AI provider, never starts the real FreeLLM gateway or
+    Helios's real MCP tool servers, and never writes the real request stats / gateway key. Tests that
+    exercise it build a ProviderManager on a fake httpx transport and a fake McpHub."""
+    import httpx
+
+    from helios import ai_gateway, ai_providers, ai_tools
+    d = tmp_path_factory.mktemp("ai")
+    monkeypatch.setattr(ai_providers, "STATS_FILE", d / "requests.jsonl")
+    monkeypatch.setattr(ai_providers, "VERIFIED_FILE", d / "capabilities.json")
+    monkeypatch.setattr(ai_gateway, "KEY_FILE", d / ".freellm_key")
+
+    def offline(request):
+        raise httpx.ConnectError("network disabled in tests", request=request)
+    monkeypatch.setattr(ai_providers, "_manager", ai_providers.ProviderManager(
+        transport=httpx.MockTransport(offline), stats=ai_providers.Stats(path=None)))
+    monkeypatch.setattr(ai_gateway, "_gw", None)
+    monkeypatch.setattr(ai_gateway.Gateway, "start", lambda self, wait=15.0: False)
+    monkeypatch.setattr(ai_tools, "_hub", ai_tools.McpHub(servers={}))
 
 
 @pytest.fixture(autouse=True)

@@ -12,6 +12,10 @@ from . import conf
 
 
 def build_brain(emit, perms=None):
+    if conf.brain_engine() == "providers":
+        from .provider_brain import ProviderBrain
+        conf.log("app", "brain engine = providers (Helios provider manager; Antigravity optional)")
+        return ProviderBrain(emit=emit, perms=perms)
     if conf.brain_engine() == "antigravity":
         from .agy_brain import AntigravityBrain
         conf.log("app", "brain engine = antigravity (official agy CLI, Google account)")

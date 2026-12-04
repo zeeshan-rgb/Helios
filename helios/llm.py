@@ -91,8 +91,45 @@ def complete_json(prompt: str, *, model: str, schema: dict | None = None,
         from . import agy_cli
         return agy_cli.complete_json(prompt, model=model, schema=schema,
                                      system=system, timeout=timeout)
+    if conf.brain_engine() == "providers":
+        return provider_complete_json(prompt, model=model, schema=schema, system=system)
     return _lite_complete_json(prompt, model=_resolve_model(model), schema=schema,
                                system=system, timeout=timeout)
+
+
+# Tier / Claude aliases helper callers pass -> the provider engine's profiles.
+_PROFILE_FOR = {"fast": "fast", "smart": "smart", "general": "general", "light": "fast", "medium": "general",
+                "heavy": "smart", "haiku": "fast", "sonnet": "general", "opus": "smart", "fable": "smart"}
+
+
+def provider_complete_json(prompt: str, *, model: str | None = None, schema: dict | None = None,
+                           system: str | None = None) -> dict | None:
+    """Tool-less one-shot on Helios's provider manager (memory extraction, triage, drafts).
+    `model` is a profile/tier alias or an explicit provider:model."""
+    from . import ai_providers
+    m = str(model or "fast").strip()
+    profile = _PROFILE_FOR.get(m.lower())
+    sys_prompt = (system or "").strip()
+    if schema:
+        sys_prompt = (sys_prompt + "\n\nReturn ONLY a single minified JSON object — no prose, no code fences. "
+                      "It must satisfy this JSON schema: " + json.dumps(schema)).strip()
+    messages = ([{"role": "system", "content": sys_prompt}] if sys_prompt else []) + \
+        [{"role": "user", "content": prompt}]
+    try:
+        res = ai_providers.manager().generate_response(
+            messages, profile=profile or "fast", model=None if profile else m, label="helper",
+            response_format={"type": "json_object"} if schema else None)
+    except Exception as e:
+        conf.log("llm", f"provider complete failed: {e}")
+        return None
+    text = res.get("text") or ""
+    data = None
+    if schema and text:
+        try:
+            data = json.loads(claude_cli._strip_fences(text))
+        except Exception:
+            data = claude_cli._extract_json(text)
+    return {"text": text, "data": data, "session_id": None, "cost": None, "error": None}
 
 
 def _lite_complete_json(prompt: str, *, model: str, schema: dict | None,

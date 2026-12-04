@@ -1,5 +1,38 @@
 # Helios — implementation status
 
+## Multi-provider AI engine (2026-12-05)
+
+Spec: "HELIOS — MULTI-PROVIDER AI ENGINE IMPLEMENTATION". Labels: VERIFIED WORKING ·
+IMPLEMENTED — NOT VERIFIED (built + mocked tests, never run against a real provider) ·
+BLOCKED BY USER SETUP · MISSING · BROKEN · NOT APPLICABLE.
+Design: [HELIOS_AI_PROVIDER_ARCHITECTURE.md](HELIOS_AI_PROVIDER_ARCHITECTURE.md) ·
+routing: [HELIOS_LLM_ROUTING.md](HELIOS_LLM_ROUTING.md) ·
+Antigravity: [HELIOS_ANTIGRAVITY_OPTIONAL.md](HELIOS_ANTIGRAVITY_OPTIONAL.md) ·
+setup: [HELIOS_AI_PROVIDER_SETUP.md](HELIOS_AI_PROVIDER_SETUP.md) ·
+numbers: [HELIOS_AI_PERFORMANCE_REPORT.md](HELIOS_AI_PERFORMANCE_REPORT.md).
+
+**No provider key exists on this PC yet, so no request has reached a real free provider.** Everything
+marked IMPLEMENTED — NOT VERIFIED becomes verifiable with `helios ai setup groq` + `helios ai test`.
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | Audit (agy usage, orchestration, gate, streaming, memory, baseline) | VERIFIED WORKING | Architecture doc §Phase 1; baseline 1190 tests / 6 failing captured, both causes fixed |
+| 2 | Router evaluation, one router chosen (FreeLLM) | VERIFIED WORKING | Architecture doc §Phase 2; only FreeLLM installed (D:\Helios\tools\freellm, c13768a) |
+| 3 | FreeLLM gateway supervised on loopback with key auth | VERIFIED WORKING (no upstream keys) | Earlier live start: listening only on 127.0.0.1:3417; non-loopback = killed (tested); unauthenticated requests rejected |
+| 4 | Provider manager (8 operations, profiles, timeouts, retries, failover, cooldowns, cancel, stats) | IMPLEMENTED — NOT VERIFIED | 20+ tests on scripted SSE (fragmented tool calls, 429 Retry-After, stalls, cancel) |
+| 5 | Profiles fast/smart/general + per-message classification + manual pin | IMPLEMENTED — NOT VERIFIED | tests; dashboard pin verified in the UI harness (400 on bad values) |
+| 6 | Tool calling via Helios (MCP hub, schema validation, dedup, panic, gate) | IMPLEMENTED — NOT VERIFIED | tests with fake MCP; the real Helios MCP servers were not started in tests |
+| 7 | Verified tool capability (probe overrides declaration) | IMPLEMENTED — NOT VERIFIED | tests; `helios ai test` needs a key |
+| 8 | Streaming to dashboard/voice, TTFT + total latency | IMPLEMENTED — NOT VERIFIED | tests (token order, ttft/total in usage event); voice passes `voice=True` via bridge |
+| 9 | Antigravity optional + fast-failure-only fallback | VERIFIED WORKING (startup/selection), fallback IMPLEMENTED — NOT VERIFIED | tests; agy still installed and the current engine |
+| 10 | Security: keys in secrets.toml, no keys in logs/dashboard, no key stacking, per-provider privacy | VERIFIED WORKING | tests + live `/ai/status` contains no key; terms checked on the web 2026-12-05 |
+| 11 | Dashboard AI provider section + CLI `helios ai` | VERIFIED WORKING (no-key state) | UI harness: section renders real state; `/ai/status` 401 without token; CLI status/test run live |
+| 12 | Benchmark agy vs free-fast vs free-smart | agy VERIFIED (measured); providers BLOCKED BY USER SETUP | agy cold 33.3 s / warm 14.8 s median total, 5/5 each; see performance report |
+| 12b | agy 1.5.24 gate-check regression (every agy run killed as "marker") | VERIFIED WORKING (fixed) | found by the benchmark; 0/10 -> 10/10 live; 2 regression tests |
+| 13 | Background agents (side agents, missions, research, leads, discovery, Gmail drafts) on providers | MISSING | still `agy_cli`; unavailable without agy |
+| 14 | Setup wizard option for the provider engine | MISSING | CLI only (`helios ai …`) |
+| 15 | Real provider conversation end to end | BLOCKED BY USER SETUP | needs a key |
+
 Status of the "Final multimodal / desktop intelligence integration" spec (phases 0–15), the
 Business Prospecting engine and the dashboard, as of **2026-10-14**.
 

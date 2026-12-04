@@ -33,6 +33,9 @@ max_turns = 80
 #   "lite"   — a native OpenAI-compatible loop for non-Claude providers (openrouter/openai/gemini/
 #              ollama/groq). A curated, permission-gated toolset (read/write files, run shell, open
 #              app, web fetch/search, system health, memory, reminders). No computer-use/missions.
+#   "providers" — Helios's own multi-provider engine (see [ai]): free models through a local FreeLLM
+#              gateway, Helios's own agent loop + MCP tools + permission gate; Antigravity optional.
+#              Switch with `helios ai engine providers` once `helios ai test` passes.
 engine = "antigravity"
 # For engine="lite": the provider + model. Keys/base_url live in config/secrets.toml [<provider>].
 provider = "openai"     # openai | openrouter | gemini | ollama | groq
@@ -54,6 +57,39 @@ rotate_context_tokens = 120000   # when a chat's context passes this, continue i
 # Post-turn memory extraction costs one extra agy run per reply (~24k input tokens of agy's own
 # system prompt). Off until the Phase 4 memory work adds a cheaper path.
 memory_writeback = false
+
+[ai]
+# For engine="providers": Helios's own provider engine (helios/ai_providers.py). Helios runs the agent
+# loop, its tools (MCP hub) and the permission gate itself; models come from a local FreeLLM gateway
+# (127.0.0.1 only, key-authenticated) that routes to free providers you add keys for:
+#   helios ai setup groq    (hidden prompt -> config/secrets.toml [freellm_keys]; never paste keys in chat)
+# Profiles: fast -> freellm:free-fast (voice, quick), smart -> freellm:free-smart (code, planning,
+# research), general -> freellm:free. Override a route here with e.g. [ai.profiles.smart] route = [...].
+# Docs: docs/HELIOS_AI_PROVIDER_ARCHITECTURE.md, docs/HELIOS_LLM_ROUTING.md.
+default_profile = "auto"        # auto (pick per message) | fast | smart | general
+privacy = "no-training"         # no-training | local | any. Private memory is only sent on no-training/local.
+# In no-training/local mode only providers whose terms Helios verified as no-training get your key
+# (groq, cerebras, cloudflare as of 2026-12-05). Gemini free tier trains; Mistral free trains unless
+# you opt out; NIM / GitHub Models unverified. Add one here only after checking its terms yourself:
+trusted_providers = []
+first_token_timeout = 25        # seconds to the first token before trying the next route
+voice_first_token_timeout = 12  # tighter for spoken turns
+request_timeout = 180           # whole-request cap
+max_retries = 1                 # connect errors only; never after output started; 0 on voice
+cooldown_seconds = 60           # sideline a failing provider (429 uses Retry-After)
+max_steps = 10                  # tool rounds per turn
+history_messages = 16
+history_chars = 24000
+memory_writeback = false
+# Antigravity stays available but optional: never needed to start Helios.
+antigravity_enabled = true
+fallback_to_antigravity = false # ON = answer with agy only when every provider failed FAST (below)
+fallback_fast_window = 15       # seconds; slower failures are never re-run on agy (no double long requests)
+
+[ai.gateway]
+dir = "D:/Helios/tools/freellm/apps/gateway"
+port = 3417
+autostart = true                # Helios starts/stops the gateway itself; it must bind 127.0.0.1 or it is killed
 
 [computer]
 # PC control (cua-driver, official trycua/cua release; installed to D: with telemetry off).

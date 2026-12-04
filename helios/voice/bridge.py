@@ -43,7 +43,7 @@ class AppBridge:
             return False
 
     def send_message(self, text: str) -> bool:
-        return self._post("/message", {"text": text})
+        return self._post("/message", {"text": text, "source": "voice"})   # voice -> low-latency route
 
     def summon(self) -> bool:
         """Ask the app to come to the foreground (used as the double-clap wake gesture). The app's

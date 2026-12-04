@@ -1,5 +1,62 @@
 # Helios — test report (final audit)
 
+## Multi-provider AI engine (2026-12-05)
+
+`.venv\Scripts\python.exe -m pytest tests -q` from the repo root.
+
+| Run | Tests | Passed | Failed | Skipped | Notes |
+|---|---|---|---|---|---|
+| Baseline before this work | 1190 | 1183 | 6 | 1 | real DNS for `glow.in` (now resolves to 127.0.0.1), fixture dates that aged past a 60-day window |
+| After (run 1) | 1232 | 1231 | 0 | 1 | |
+| After (run 2) | 1232 | 1230 | 1 | 1 | `test_computer_uia::test_find_ranks_and_returns_the_route` matched a real OCR element on the live screen; passes 3/3 alone. Pre-existing: that test isn't isolated from the real screen's OCR. |
+| Final (after the agy gate fix + retry change) | **1235** | **1234** | **0** | 1 | 247 s |
+
+Baseline fixes: `tests/conftest.py` stubs the SSRF resolver's real DNS; `test_sources_phase6.py`
+uses dates relative to today. A Windows "access violation" dump printed during collection is torch's
+DLL load (via resemblyzer) and appears in the baseline too; the run continues.
+
+New: `tests/test_ai_providers.py`, 43 tests, plus 2 agy regression tests in `test_antigravity.py`. Every upstream is a fake httpx transport replaying
+real SSE; the MCP hub, permission broker and Antigravity are fakes. **These prove Helios's logic,
+not that any real provider works.** Spec Phase 10 coverage:
+
+| Phase 10 item | Test(s) |
+|---|---|
+| 1 FreeLLM connection | `test_connection_health_and_model_discovery` (+ live: gateway start, 127.0.0.1 only, see below) |
+| 2 authentication | `test_every_request_is_authenticated_and_asks_for_no_training`, `test_rejected_credentials_fail_over_and_sideline_the_provider` (+ live 401 without key) |
+| 3 model discovery | `test_connection_health_and_model_discovery` |
+| 4 basic conversation | `test_basic_conversation_streams_and_records` |
+| 5 streaming | `test_streaming_tokens_in_order_with_latency_and_upstream` |
+| 6 tool calling | `test_tool_call_fragments_are_reassembled`, `test_tool_round_trip_through_the_gate` |
+| 7 argument validation | `test_unknown_unoffered_and_malformed_calls_are_refused` |
+| 8 failover | `test_failover_before_output_only`, `test_error_after_output_is_never_replayed_elsewhere` |
+| 9 rate limit | `test_rate_limit_honours_retry_after_and_skips_the_provider` |
+| 10 timeouts | `test_first_token_timeout_fails_over_fast` |
+| 11 cancellation | `test_cancel_closes_the_stream`, `test_panic_cancels_the_turn` |
+| 12 context preservation | `test_context_is_preserved_across_turns` |
+| 13 memory | `test_private_memory_only_to_no_training_routes` |
+| 14 voice | `test_voice_turn_uses_the_short_chain`, profile test (voice -> fast) |
+| 15 dashboard status | `test_dashboard_snapshot_shows_no_keys_and_no_invented_quota`, `test_dashboard_actions_validate_and_pin` |
+| 16 Antigravity optional | `test_antigravity_is_not_needed_to_start_or_talk`, `test_antigravity_fallback_only_when_enabled`, `test_slow_failures_are_never_rerun_on_antigravity` |
+| 17 security gate | `test_every_call_passes_the_permission_gate`, `test_background_agent_can_never_send`, `test_protected_files_and_panic_are_hard_stops`, `test_side_effects_are_not_repeated_in_one_turn`, `test_tool_results_are_redacted`, `test_outbound_policy_unchanged_for_hook_processes` |
+| 18 missing provider config | `test_missing_provider_configuration_is_explained`, `test_private_mode_withholds_keys_of_providers_that_may_train` |
+| 19 startup without agy | `test_antigravity_is_not_needed_to_start_or_talk` |
+| 20 router unavailable | `test_router_unavailable_is_explained`, `test_all_routes_failing_reports_every_reason` |
+
+Also: gateway key generation/protection, one key per provider, clean child env, loopback-only check,
+tool-probe capability override, benchmark median/p95.
+
+### Live checks (real processes, no provider keys)
+
+| Check | Result |
+|---|---|
+| Gateway start by Helios | up; listening sockets `127.0.0.1:3417` only |
+| LAN address :3417 | not reachable |
+| `/v1/models` without key / wrong key / Helios key | 401 / 401 / 200 |
+| Gateway stop | port closed |
+| `helios ai status` / `helios ai test` | real state shown; test stops with "No provider keys yet" |
+| Dashboard (server-only harness `tools/ui_harness.py`) | AI provider section shows real state; `/ai/status` 401 without token; bad actions 400; payload contains no key |
+| Real provider chat / tools | **not run — no keys (BLOCKED BY USER SETUP)** |
+
 ## Automated suite
 
 Command (repo root):

@@ -243,6 +243,11 @@ class Handler(BaseHTTPRequestHandler):
                 "yolo": conf.YOLO_FLAG.exists(),   # live runtime flag, so the toggle inits right on reload
                 "version": conf.VERSION,
             }).encode())
+        if path == "/ai/status":
+            # AI Provider panel: engine, gateway, providers, Helios's own request stats. No keys.
+            from . import ai_admin
+            check = parse_qs(urlparse(self.path).query).get("check", ["0"])[0] == "1"
+            return self._send(200, json.dumps(ai_admin.snapshot(check=check), default=str).encode())
         if path == "/conversation":
             cid = parse_qs(urlparse(self.path).query).get("id", [""])[0]
             return self._send(200, json.dumps({"messages": db.conversation_messages(cid)}).encode())
@@ -366,6 +371,15 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError) as e:
                 return self._send(400, json.dumps({"error": str(e)}).encode())
             return self._send(200, json.dumps({"ok": True, "item": pros.card(p)}, default=str).encode())
+        if path == "/ai/action":
+            # The owner's AI Provider controls (token + origin checked above): pin a profile/model,
+            # start/stop the local gateway, Antigravity on/off/fallback, engine choice.
+            from . import ai_admin
+            try:
+                res = ai_admin.act(self._json_body())
+            except (TypeError, ValueError) as e:
+                return self._send(400, json.dumps({"error": str(e)}).encode())
+            return self._send(200, json.dumps(res, default=str).encode())
         if path == "/tasks/start":
             # Long Helios tools (business search, project checks) handed over by the brain's tool
             # server: run in the background so the chat turn returns in seconds; the result is
@@ -409,8 +423,11 @@ class Handler(BaseHTTPRequestHandler):
             text = (body.get("text") or "").strip()
             steer = bool(body.get("steer"))   # dashboard mid-turn message -> steer the running turn
             if text:
+                kw = {"steer": steer}
+                if getattr(self.app["brain"], "accepts_voice", False):   # provider engine: voice -> fast route
+                    kw["voice"] = body.get("source") == "voice"
                 threading.Thread(target=self.app["brain"].run_turn,
-                                 args=(text,), kwargs={"steer": steer}, daemon=True).start()
+                                 args=(text,), kwargs=kw, daemon=True).start()
             return self._send(200, b'{"ok":true}')
         if path == "/permission/ask":
             body = self._json_body()

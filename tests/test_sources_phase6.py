@@ -19,7 +19,11 @@ POST = ("Looking for a web developer to build an online store for our bakery in 
         "or email jane.doe@gmail.com. Please reply with examples of your work.")
 
 
-def page(text=POST, title="Need a bakery website with online ordering", date="2026-10-01", **kw):
+# A recent post date: leads older than max_post_age_days (45) are dropped, so a fixed date ages out.
+RECENT = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
+
+
+def page(text=POST, title="Need a bakery website with online ordering", date=RECENT, **kw):
     return {"text": text, "title": title, "sitename": "Example forum", "date": date, "rendered": False,
             "method": "trafilatura", "fetched_at": "2026-10-08T09:00:00+00:00", "text_hash": "abc",
             "final_url": kw.pop("final_url", "https://forum.example.com/p/1"), **kw}
@@ -42,7 +46,7 @@ def test_check_reads_page_with_provenance_and_strong_grounding():
     chk = sources.check("https://forum.example.com/p/1", "bakery online store delivery slots gift cards",
                         getter=g, resolver=lambda u: u)
     assert chk["status"] == "ok" and chk["read"] and chk["grounding"] == "strong"
-    assert chk["page_title"].startswith("Need a bakery") and chk["page_date"] == "2026-10-01"
+    assert chk["page_title"].startswith("Need a bakery") and chk["page_date"] == RECENT
     assert g.calls == [("https://forum.example.com/p/1", "crawl")]          # polite crawl mode
     assert "7700" not in chk["excerpt"] and "jane.doe" not in chk["excerpt"]
     assert "[number removed]" in chk["excerpt"] and "[email removed]" in chk["excerpt"]
@@ -122,7 +126,7 @@ def test_research_keeps_provenance_and_evidence(vault):
     assert saved["source_title"].startswith("Need a bakery") and saved["fetched_at"].startswith("2026-10-08")
     assert saved["evidence"] and "7700" not in saved["evidence"]
     text = research.format_findings([saved], verbose=True)
-    assert "source: page \"Need a bakery" in text and "dated 2026-10-01 (estimated)" in text and "evidence:" in text
+    assert "source: page \"Need a bakery" in text and f"dated {RECENT} (estimated)" in text and "evidence:" in text
 
 
 def test_research_weak_support_lowers_confidence(vault):

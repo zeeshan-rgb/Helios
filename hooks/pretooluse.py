@@ -151,15 +151,20 @@ def _computer_use_gate(session_id: str) -> tuple[str, str]:
     return "allow", "autonomous (computer-use; screen lock held)"
 
 
-def decide(tool_name: str, tool_input: dict, session_id: str = "") -> tuple[str, str]:
+def decide(tool_name: str, tool_input: dict, session_id: str = "", *, role: str | None = None,
+           asker=None) -> tuple[str, str]:
+    """The Helios permission decision. Hook processes (Claude / agy) call it with the role in their
+    environment and ask the app over HTTP; Helios's own provider engine calls it in-process with an
+    explicit `role` ("side" for background agents) and an `asker(tool, input) -> "allow"|"deny"`."""
     ask_reason = ""  # non-empty => this call must go to the user's Approve/Deny prompt (skip classify)
+    role = os.environ.get("HELIOS_AGENT_ROLE", "") if role is None else role
 
     # Background/side agents (HELIOS_AGENT_ROLE=side, set by side_agent/mission_agent) run where the user
     # isn't watching. They must NEVER contact real people — the persona's HARD RULE. Enforce it here
     # structurally (a hard rail: bites even in YOLO), not just in the prompt, so a runaway background
     # agent physically cannot send an email/message/post. The live interactive brain sets no role, so
     # this never touches normal use.
-    if os.environ.get("HELIOS_AGENT_ROLE") == "side" and permissions.is_outbound_action(tool_name, tool_input):
+    if role == "side" and permissions.is_outbound_action(tool_name, tool_input):
         return "deny", "a background agent can't send outbound messages — only the live assistant can, with your ok"
 
     # Credential stores and secrets (SSH keys, password managers, browser credential stores, API
@@ -169,7 +174,7 @@ def decide(tool_name: str, tool_input: dict, session_id: str = "") -> tuple[str,
     cat = protected.tool_check(tool_name, tool_input)
     if cat:
         conf.log("security", f"DENY {tool_name}: protected ({cat})"
-                             + (" [background agent]" if os.environ.get("HELIOS_AGENT_ROLE") == "side" else ""))
+                             + (" [background agent]" if role == "side" else ""))
         return "deny", protected.deny_reason(cat)
 
     # Computer-use is physical/dangerous — gate on content safety, then panic + the single-driver lock.
@@ -212,6 +217,12 @@ def decide(tool_name: str, tool_input: dict, session_id: str = "") -> tuple[str,
         pass
     if not ask_reason and permissions.classify(tool_name, tool_input) == "allow":
         return "allow", "autonomous (allowlisted)"
+    if asker is not None:            # in-process (provider engine): the app's own Approve/Deny registry
+        try:
+            decision = "allow" if asker(tool_name, tool_input) == "allow" else "deny"
+        except Exception as e:
+            return "deny", f"approval unavailable; denied for safety ({e})"
+        return decision, "approved by you" if decision == "allow" else "denied by you"
     # Risky (or a screen action the user must confirm) -> ask the running Helios app. Pass along the
     # permission SINK (e.g. the Telegram chat that started this turn), injected into our env by the
     # brain, so the app can route the Approve/Deny prompt to the right surface.

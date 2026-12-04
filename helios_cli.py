@@ -1428,8 +1428,204 @@ def cmd_research(args) -> int:
     return 0
 
 
+def _app_post(path: str, body: dict, timeout: float = 30) -> dict | None:
+    """POST to the running app (local token). None when Helios isn't running or refused."""
+    import urllib.request
+    if not _is_running():
+        return None
+    conf = _conf()
+    req = urllib.request.Request(conf.BASE_URL + path, data=json.dumps(body).encode(), method="POST",
+                                 headers={"X-Auth-Token": conf.auth_token() or "",
+                                          "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read() or b"{}")
+    except Exception as e:
+        print(f"  (Helios didn't accept that: {type(e).__name__})")
+        return None
+
+
+_AI_USAGE = """helios ai - Helios's own AI providers (Antigravity optional)
+  status                    engine, local gateway, providers, Antigravity, request stats (default)
+  setup <provider>          add a free provider key (hidden prompt): groq gemini mistral cerebras nim github cloudflare
+  remove <provider>         delete that key
+  test                      live check: one chat + one tool call per profile (records what works)
+  bench [trials] [--no-agy] [--no-tools]   latency benchmark: providers vs Antigravity, median/p95
+  gateway start|stop|restart|status
+  profile auto|fast|smart|general          default profile
+  pin <profile>|<provider:model>|auto      pin the live chat to one profile/model (auto = per message)
+  engine providers|antigravity|...         which engine runs Helios (restart Helios after)
+  antigravity on|off|fallback-on|fallback-off"""
+
+
+def cmd_ai(args) -> int:
+    conf = _conf()
+    import getpass
+    from helios import ai_admin, ai_bench, ai_gateway, ai_providers, db
+    db.init()
+    a = args[0].lower() if args else "status"
+    rest = args[1:]
+    try:
+        if a in ("help", "-h", "--help"):
+            print(_AI_USAGE)
+        elif a == "status":
+            s = ai_admin.snapshot(check="--check" in rest)
+            g, ag = s["gateway"], s["antigravity"]
+            print(f"Engine: {s['engine']}" + ("" if s["engine"] == "providers"
+                                              else "   (switch: helios ai engine providers, then helios restart)"))
+            print(f"Gateway: {'installed' if g['installed'] else 'NOT installed - ' + g['install_issue']}; "
+                  f"{'answering' if g['healthy'] else 'not running'} on 127.0.0.1:{g['port']}"
+                  + (f"; bound to {', '.join(g['addresses'])}" if g["addresses"] else ""))
+            print(f"Provider keys: {', '.join(g['providers_configured']) or 'none yet (helios ai setup groq)'}")
+            print(f"Privacy: {s.get('privacy')}   default profile: {s['default_profile']}   "
+                  f"pinned: {s['override'] or 'nothing (auto)'}")
+            print(f"Antigravity: {'installed' if ag['installed'] else 'not installed'}, "
+                  f"{'enabled' if ag['enabled'] else 'disabled'}, fallback {'ON' if ag['fallback'] else 'off'}")
+            for p in s.get("providers", []):
+                h = p.get("health") or {}
+                state = "up" if h.get("up") else ("down: " + str(h.get("error"))[:80] if h else "not checked")
+                cool = f", cooling {p['cooldown_s']}s ({p['cooldown_why']})" if p.get("cooldown_s") else ""
+                print(f"  {p['id']}: {state}{cool}")
+                for u in (h.get("gateway") or {}).get("providers", []):
+                    print(f"     upstream {u.get('id')}: available={u.get('available')} circuit={u.get('circuitState')}")
+            st = s.get("stats") or []
+            if st:
+                print("Helios's own request log (not upstream quotas):")
+                for r in st[:8]:
+                    print(f"  {r['route']:24} {r['ok']}/{r['requests']} ok  ttft med {r['ttft_median_ms']} ms "
+                          f"p95 {r['ttft_p95_ms']} ms  total med {r['total_median_ms']} ms  "
+                          f"429s {r['rate_limited']}  timeouts {r['timeouts']}")
+            print(s["quota_note"])
+        elif a == "setup" and rest:
+            pid = rest[0].lower()
+            if pid not in ai_gateway.PROVIDER_KEYS:
+                print("Providers: " + ", ".join(sorted(ai_gateway.PROVIDER_KEYS)))
+                return 2
+            print(f"Get a free {pid} key at: {ai_gateway.SIGNUP.get(pid, '')}")
+            verdict, why, src = ai_gateway.PRIVACY.get(pid, ("unverified", "", ""))
+            print(f"Training terms (checked {ai_gateway.PRIVACY_CHECKED}): {verdict} - {why}")
+            print(f"  source: {src}")
+            if pid not in ai_gateway.allowed_providers():
+                print(f"  With privacy = {ai_providers.cfg().get('privacy')}, Helios will NOT use this key unless you add")
+                print(f"  \"{pid}\" to [ai].trusted_providers in config/settings.toml after checking the terms yourself.")
+            print("Paste it at the prompt - nothing will show. Never paste keys into a chat.")
+            key = getpass.getpass(f"{pid} API key: ").strip()
+            why = ai_gateway.validate_key(key)
+            if why:
+                print(f"Nothing saved - {why}.")
+                return 1
+            conf.set_secret(ai_gateway.SECRETS_SECTION, ai_gateway.PROVIDER_KEYS[pid][0], key)
+            if pid == "cloudflare":
+                acct = getpass.getpass("Cloudflare account id (32 hex characters): ").strip().lower()
+                if not re.fullmatch(r"[0-9a-f]{32}", acct):
+                    print("That account id doesn't look right; the key was saved, run setup again to fix the id.")
+                    return 1
+                conf.set_secret(ai_gateway.SECRETS_SECTION, "cloudflare_account_id", acct)
+            print(f"Saved to config/secrets.toml [{ai_gateway.SECRETS_SECTION}] ({pid} key ****{key[-2:]}).")
+            if _app_post("/ai/action", {"action": "gateway", "op": "restart"}) is not None:
+                print("Helios's gateway restarted with the new key.")
+            print("Next: helios ai test")
+        elif a == "remove" and rest:
+            pid = rest[0].lower()
+            if pid not in ai_gateway.PROVIDER_KEYS:
+                print("Providers: " + ", ".join(sorted(ai_gateway.PROVIDER_KEYS)))
+                return 2
+            conf.set_secret(ai_gateway.SECRETS_SECTION, ai_gateway.PROVIDER_KEYS[pid][0], None)
+            _app_post("/ai/action", {"action": "gateway", "op": "restart"})
+            print(f"Removed the {pid} key.")
+        elif a == "gateway":
+            op = (rest[0].lower() if rest else "status")
+            if op == "status":
+                print(json.dumps(ai_gateway.gateway().status(), indent=2))
+            elif _is_running():
+                print(json.dumps(_app_post("/ai/action", {"action": "gateway", "op": op}), indent=2))
+            else:
+                print("Helios isn't running; the gateway is started by Helios (or by `helios ai test`).")
+        elif a == "test":
+            g = ai_gateway.gateway()
+            started = False
+            if not ai_gateway.healthy():
+                if not ai_gateway.configured():
+                    print("No provider keys yet. Add one first: helios ai setup groq")
+                    return 1
+                print("Starting the local gateway for this test...")
+                if not g.start():
+                    print(f"Gateway didn't start: {g.error}")
+                    return 1
+                started = True
+            try:
+                mgr = ai_providers.manager()
+                for pid, h in mgr.health_check().items():
+                    print(f"{pid}: {'reachable, ' + str(h.get('models')) + ' models' if h.get('up') else 'DOWN ' + str(h.get('error'))}")
+                bad = 0
+                for prof in ("fast", "general", "smart"):
+                    for pid, mdl in mgr.routes(prof):
+                        r = ai_bench.probe(mgr, f"{pid}:{mdl}")
+                        c, t = r["chat"], r["tool"]
+                        bad += (not c["ok"]) + (not t["ok"])
+                        print(f"  {prof:8} {pid}:{mdl}")
+                        print(f"     chat  {'OK ' if c['ok'] else 'FAIL'} ttft {c['ttft_ms']} ms, total {c['total_ms']} ms"
+                              f"  via {c['upstream'] or '-'}  {c['error'] or ''}")
+                        print(f"     tools {'OK ' if t['ok'] else 'FAIL'} total {t['total_ms']} ms  via {t['upstream'] or '-'}"
+                              f"  {t['error'] or ''}")
+                print("All checks passed." if not bad else f"{bad} check(s) failed - see above (logs/ai.log).")
+                return 0 if not bad else 1
+            finally:
+                if started:
+                    g.stop()
+        elif a == "bench":
+            trials = next((int(x) for x in rest if x.isdigit()), 5)
+            g = ai_gateway.gateway()
+            started = False
+            if not ai_gateway.healthy() and ai_gateway.configured() and g.start():
+                started = True
+            try:
+                routes = [r for p in ("fast", "smart") for r in ai_providers.cfg()["profiles"][p]["route"][:1]]
+                if not ai_gateway.healthy():
+                    print("Gateway not running (no keys?) - provider trials will fail and be reported as failures.")
+                print(f"Benchmark: {trials} trials each; routes {', '.join(routes)}"
+                      + ("" if "--no-agy" in rest else " + Antigravity"))
+                res = ai_bench.bench(routes=routes, trials=trials, agy="--no-agy" not in rest,
+                                     tools="--no-tools" not in rest)
+            finally:
+                if started:
+                    g.stop()
+            print("\nSummary (median / p95, ms):")
+            for s in res["summary"]:
+                print(f"  {s['engine']:11} {s['route'][:22]:22} {s['kind']:13} {s['phase']:4} n={s['trials']} "
+                      f"ok={s['success_rate']:.0%}  ttft {s['ttft_median_ms']}/{s['ttft_p95_ms']}  "
+                      f"total {s['total_median_ms']}/{s['total_p95_ms']}  {', '.join(s['upstreams'])[:40]}")
+            print(f"Saved: {res['file']}")
+        elif a == "profile" and rest:
+            print(ai_admin.act({"action": "default_profile", "profile": rest[0].lower()}))
+        elif a == "pin" and rest:
+            v = rest[0]
+            if v.lower() in ("auto", "fast", "smart", "general"):
+                print(ai_admin.act({"action": "override", "profile": v.lower()}))
+            else:
+                print(ai_admin.act({"action": "override", "model": v}))
+        elif a == "engine" and rest:
+            print(ai_admin.act({"action": "engine", "engine": rest[0].lower()}))
+            print("Restart Helios to switch: helios restart")
+        elif a == "antigravity" and rest:
+            m = {"on": {"enabled": True}, "off": {"enabled": False},
+                 "fallback-on": {"fallback": True}, "fallback-off": {"fallback": False}}.get(rest[0].lower())
+            if not m:
+                print(_AI_USAGE)
+                return 2
+            print(ai_admin.act({"action": "antigravity", **m})["antigravity"])
+        else:
+            print(_AI_USAGE)
+            return 2
+    except ValueError as e:
+        print(f"Error: {e}")
+        return 1
+    return 0
+
+
 _COMMANDS = {
     "onboard": cmd_onboard, "setup": cmd_onboard,
+    "ai": cmd_ai,
     "start": cmd_start, "stop": cmd_stop, "restart": cmd_restart,
     "update": cmd_update,
     "status": cmd_status, "where": cmd_where, "uninstall": cmd_uninstall,
@@ -1462,6 +1658,7 @@ _USAGE = ("Helios - usage: helios <command>\n"
           "  start     launch Helios in the background\n"
           "  stop      ask Helios to quit\n"
           "  restart   stop, then start\n"
+          "  ai        AI providers: status / setup <provider> / test / bench / pin / engine (Antigravity optional)\n"
           "  update    update to the latest code, keeping venv/data/settings, then restart\n"
           "  status    is Helios running?\n"
           "  where     print the install folder\n"

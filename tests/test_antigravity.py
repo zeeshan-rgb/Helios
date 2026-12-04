@@ -250,6 +250,8 @@ def step(i, **kw):
     out({"event": "step_update", "step_update": {"step_index": i, **kw}})
 def turn():
     step(0, step_type="user_input", state="DONE")
+    if os.environ.get("FAKE_SYSTEM_MESSAGE"):     # agy 1.5.x: a system step BEFORE the PreInvocation hook
+        step(0, step_type="system_message", state="DONE")
     if not os.environ.get("FAKE_NO_GATE"):
         pathlib.Path(os.environ["HELIOS_AGY_MARKER"]).write_text("ok")
     step(1, step_type="agent_response", state="ACTIVE", text_delta="Hello ")
@@ -277,7 +279,7 @@ def fake_agy(tmp_path, monkeypatch):
     script.write_text(_FAKE_AGY, encoding="utf-8")
     log = tmp_path / "calls.json"
     monkeypatch.setenv("FAKE_LOG", str(log))
-    for var in ("FAKE_NO_GATE", "FAKE_TAMPER"):
+    for var in ("FAKE_NO_GATE", "FAKE_TAMPER", "FAKE_SYSTEM_MESSAGE"):
         monkeypatch.delenv(var, raising=False)
     base = tmp_path / "agy"
     monkeypatch.setattr(agy_cli, "AGY_DIR", base)
@@ -331,6 +333,24 @@ def test_missing_marker_kills_turn(fake_agy, monkeypatch):
     assert not [d for k, d in events if k in ("token", "tool")]
     assert any(k == "error" and "did not load" in d for k, d in events)
     assert b._session is None
+
+
+def test_system_message_step_before_the_marker_is_not_a_gate_failure(fake_agy, monkeypatch):
+    """agy 1.5.24 (2026-12) emits a system_message step before the PreInvocation hook runs. The gate
+    proof is checked at the first MODEL step, so this must not kill the turn..."""
+    monkeypatch.setenv("FAKE_SYSTEM_MESSAGE", "1")
+    b, events = _brain()
+    assert b._turn("hello", record=False) == "Hello sir."
+    b.panic()
+
+
+def test_system_message_does_not_excuse_a_missing_marker(fake_agy, monkeypatch):
+    """...but a model step without the marker still kills it."""
+    monkeypatch.setenv("FAKE_SYSTEM_MESSAGE", "1")
+    monkeypatch.setenv("FAKE_NO_GATE", "1")
+    b, events = _brain()
+    assert b._turn("hello", record=False) == ""
+    assert not [d for k, d in events if k in ("token", "tool")]
 
 
 def test_tampered_hooks_kill_turn(fake_agy, monkeypatch):

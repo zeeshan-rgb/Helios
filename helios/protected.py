@@ -26,7 +26,7 @@ _P = r"(?:^|[/\s\"'=:(])"          # path-ish start
 _E = r"(?:$|[/\s\"',;)])"          # path-ish end
 RULES: list[tuple[str, re.Pattern]] = [(cat, re.compile(rx, re.I)) for cat, rx in [
     ("Helios/assistant secrets",
-     r"config/secrets\.toml\b|\bcomposio_mcp\.json\b|\.session_token\b|"
+     r"config/secrets\.toml\b|\bcomposio_mcp\.json\b|\.session_token\b|\.freellm_key\b|"
      r"\.claude/\.credentials\.json\b|\boauth_creds\.json\b|\bgoogle_accounts\.json\b"),
     ("SSH keys",
      rf"{_P}\.ssh{_E}|\bid_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?\b|\bauthorized_keys\b"),

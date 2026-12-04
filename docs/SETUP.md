@@ -49,6 +49,11 @@ permission-gated toolset: read/write files, run a shell command, open an app, fe
 search the web if you add a search key), check system health, recall/save memory, and set reminders.
 Lite is the foundation of a future provider-agnostic agent loop.
 
+**Free providers (engine `providers`).** Helios's own agent loop with the full Helios MCP tool set
+and the same permission gate, on free models (Groq, Cerebras, Cloudflare …) through a local FreeLLM
+router. No Antigravity or Claude needed. Not in the wizard yet — see
+[HELIOS_AI_PROVIDER_SETUP.md](HELIOS_AI_PROVIDER_SETUP.md).
+
 The Claude brain works with **either** your account login **or** an `ANTHROPIC_API_KEY` — both give
 full power. The login path is free on your Claude plan.
 

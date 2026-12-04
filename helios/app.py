@@ -12,6 +12,7 @@ import ctypes.wintypes as wt
 import json
 import os
 import queue
+import sys
 import threading
 import time
 import urllib.request
@@ -563,6 +564,14 @@ def main() -> None:
             panic()  # kills brain + side-agent + mission process trees and clears SCREEN_LOCK
         except Exception as e:  # pragma: no cover
             conf.log("app", f"quit panic error: {e}")
+        if "helios.ai_gateway" in sys.modules:   # provider engine: our FreeLLM node process + MCP servers
+            try:
+                from . import ai_gateway, ai_tools
+                ai_gateway.gateway().stop()
+                if ai_tools._hub is not None:
+                    ai_tools._hub.close()
+            except Exception as e:  # pragma: no cover
+                conf.log("app", f"quit ai teardown error: {e}")
         httpd = _state.get("httpd")
         if httpd is not None:
             try:

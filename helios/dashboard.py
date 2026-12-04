@@ -22,8 +22,11 @@ from pathlib import Path
 from . import conf
 
 ENGINE_LABEL = {"antigravity": "Antigravity CLI (agy)", "claude": "Claude Code CLI",
-                "gemini": "Gemini CLI", "lite": "Lite (OpenAI-compatible API)"}
+                "gemini": "Gemini CLI", "lite": "Lite (OpenAI-compatible API)",
+                "providers": "Helios providers (local FreeLLM gateway)"}
 QUOTA_WHY = {
+    "providers": "Free providers don't report session/weekly quotas or reset times through the gateway; "
+                 "Helios shows only what it measured itself and what the gateway reports.",
     "antigravity": "The agy CLI has no usage or quota command (subcommands: agent, models, mcp, "
                    "plugin, update…), and Helios never reads private APIs or tokens.",
     "claude": "Claude Code's print mode reports per-turn tokens, not your plan's limits.",
@@ -126,6 +129,13 @@ def _probe_agy() -> None:
 def engine_health(force: bool = False) -> dict:
     """Is the brain reachable? For Antigravity: a cached `agy models` run (background thread)."""
     eng = conf.brain_engine()
+    if eng == "providers":                       # local gateway: a cheap loopback check, no thread needed
+        from . import ai_gateway
+        up, keys = ai_gateway.healthy(1.0), ai_gateway.configured()
+        detail = ("gateway answering; providers: " + ", ".join(keys) if up and keys
+                  else "gateway answering but no provider keys (helios ai setup groq)" if up
+                  else ai_gateway.gateway().error or "gateway not running")
+        return {"engine": eng, "ok": bool(up and keys), "detail": detail, "at": _now(), "models": []}
     if eng != "antigravity":
         return {"engine": eng, "ok": None, "detail": "not checked for this engine", "at": None, "models": []}
     with _probe_lock:
@@ -146,6 +156,11 @@ def _configured_models(eng: str) -> list[dict]:
         for tier in ("light", "medium", "heavy"):
             out.append({"role": f"Background ({tier})", "model": agy_cli.model_for(tier) or "agy default"})
         return out
+    if eng == "providers":
+        from . import ai_providers
+        profs = ai_providers.cfg()["profiles"]
+        return [{"role": f"Profile {p}", "model": " > ".join(profs.get(p, {}).get("route") or []) or "-"}
+                for p in ("fast", "general", "smart")]
     sec = conf._section(eng if eng in ("gemini", "claude") else "brain")
     return [{"role": "Configured", "model": str(sec.get("model") or "default")}]
 
@@ -187,8 +202,15 @@ def limits(force: bool = False) -> dict:
                   "by_purpose": sorted(({"purpose": k, **v} for k, v in by.items()), key=lambda x: -x["tokens"])[:6],
                   "last_call": max((r.get("ts", "") for r in rows), default=None),
                   "source": "data/usage.jsonl — every AI call Helios makes"},
+        "ai": _safe(_ai_snapshot, None),
         "updated": _now(),
     }
+
+
+def _ai_snapshot() -> dict:
+    """The AI Provider section (any engine: it also shows whether Antigravity is available)."""
+    from . import ai_admin
+    return ai_admin.snapshot(check=False)
 
 
 # ------------------------------------------------------------------ module status (nav indicators)
