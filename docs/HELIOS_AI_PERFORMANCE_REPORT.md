@@ -1,5 +1,26 @@
 # Helios AI performance report
 
+## Update 2026-12-23: first reply 25-33 s -> 4 s (agy 1.5.31)
+
+Measured live through `AntigravityBrain` (real persona, memory digest and both MCP servers), one run each:
+
+| Message | Before | After |
+|---|---|---|
+| First message after start (session pre-warmed) | 25.5-33.7 s | **4.0 s** |
+| First message after "New chat" | cold start; 15.0 s with re-warm only | **3.8 s** |
+| Next messages | 4.1-4.7 s | 3.1-3.7 s |
+
+(The 33.7 s run, and possibly the 15.0 s one, overlapped with a test run; 25.5 s had the machine to itself.)
+
+* Cause: agy connects MCP servers and builds its prompt only on a session's FIRST message. Starting the
+  process early never triggered that. `agy_cli.prime()` now sends one tiny hidden message in the
+  background (~13 s, ~37k input tokens per app start / new chat; `[antigravity] prime = false` turns it off).
+* New chats, loaded chats and context refreshes now start their session in the background.
+* Found on the way: agy ignored Helios's whole rules file (no trigger header, and over its 24000-byte
+  limit). Fixed in `agy_cli.write_rules()`; the context grew by ~10k tokens because it is now really read.
+* Tried, no measurable gain: lower thinking levels (low / medium vs default high) and running without the
+  user's agy plugins (halves the tokens, same speed). Neither was changed.
+
 Measured 2026-12-05 on this PC (Windows 11, no GPU) with `helios ai bench 5 --no-tools`
 (`helios/ai_bench.py`). Raw rows: `data/ai/bench-20261205-045017.json` (gitignored).
 Only measured values are reported; nothing is estimated.

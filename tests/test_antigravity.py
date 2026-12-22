@@ -207,8 +207,8 @@ def test_neutralize_keeps_emails():
 
 def test_model_mapping(monkeypatch):
     monkeypatch.setitem(agy_cli.conf.SETTINGS, "antigravity", {})
-    assert agy_cli.model_for("light", "haiku") == "gemini-3.8-flash-low"
-    assert agy_cli.model_for("heavy", "opus") == "gemini-3.1-pro-high"
+    assert agy_cli.model_for("light", "haiku") == "gemini-helium-low"
+    assert agy_cli.model_for("heavy", "opus") == "gemini-4-hydrogen-high"
     assert agy_cli.model_for("fixed", "") == ""
     assert agy_cli.model_for("fixed", "claude-opus-4-6-thinking") == ""
     assert agy_cli.model_for(model="gemini-3.7-flash-high") == "gemini-3.7-flash-high"
@@ -243,6 +243,9 @@ def record(extra):
     log.write_text(json.dumps(calls))
 def out(o):
     sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+if "--model" in args and args[args.index("--model") + 1] == "retired":
+    out({"event": "result", "result": {"status": "ERROR", "response": "",
+         "error": 'invalid model selection (--model "retired")'}}); sys.exit(1)
 conv = args[args.index("--conversation") + 1] if "--conversation" in args else "conv-1"
 if conv == "stale":
     sys.stderr.write("conversation not found\n"); sys.exit(1)
@@ -263,7 +266,7 @@ def turn():
     step(3, step_type="agent_response", state="DONE", text_delta="sir.")
     out({"event": "result", "result": {"conversation_id": conv, "status": "SUCCESS",
          "response": "Hello sir.", "duration_seconds": 0.5,
-         "usage": {"input_tokens": 11, "output_tokens": 3}}})
+         "usage": {"input_tokens": int(os.environ.get("FAKE_TOKENS", "11")), "output_tokens": 3}}})
 out({"event": "init", "conversation_id": conv, "init": {"cwd": os.getcwd()}})
 if "-p" in args:
     record({"prompt": args[args.index("-p") + 1]}); turn()
@@ -351,6 +354,103 @@ def test_system_message_does_not_excuse_a_missing_marker(fake_agy, monkeypatch):
     b, events = _brain()
     assert b._turn("hello", record=False) == ""
     assert not [d for k, d in events if k in ("token", "tool")]
+
+
+def _wait(cond, secs=10):
+    import time
+    end = time.monotonic() + secs
+    while time.monotonic() < end and not cond():
+        time.sleep(0.05)
+    assert cond()
+
+
+def test_new_chat_is_rewarmed_and_never_shares_the_old_session(fake_agy):
+    """A cold agy start costs ~25 s, so closing the session must start its replacement at once."""
+    b, _ = _brain()
+    b.run_turn("hello", record=False)
+    old = b._session
+    b.new_conversation()
+    _wait(lambda: b._session is not None)
+    fresh = b._session
+    assert fresh is not old and "--conversation" not in fresh.args
+    _wait(lambda: fresh.primed)                                  # agy's slow first-message setup is done
+    assert "warm-up" in fake_agy()[-1]["prompt"]
+    assert b.run_turn("again", record=False) == "Hello sir."
+    assert not fresh.primed
+    assert b._session is fresh                                   # the warm one was used, not a cold one
+    b.set_session("conv-9")
+    _wait(lambda: b._session is not None and b._session.conversation_id == "conv-9")
+    b.set_session(None)                                          # must not reuse conv-9's session
+    _wait(lambda: b._session is not None and b._session.primed)
+    assert "--conversation" not in b._session.args
+    b.panic()
+
+
+def test_warming_never_blocks_or_disturbs_a_turn(fake_agy):
+    b, _ = _brain()
+    with b._sess_lock:
+        assert not b.busy()                                      # a message now waits, isn't refused
+    with b._lock:
+        b.warm()
+    assert b._session is None
+
+
+def test_long_chat_is_refreshed_between_turns_with_a_recap(fake_agy, monkeypatch):
+    monkeypatch.setenv("FAKE_TOKENS", "200000")
+    import helios.agy_brain as ab
+    monkeypatch.setattr(ab.db, "conversation_messages", lambda sid: [{"role": "user", "content": "I like tea"}])
+    b, _ = _brain()
+    b.run_turn("one", record=False)
+    assert "I like tea" in b._carry and b.session_id is None
+    _wait(lambda: b._session is not None and b._session.primed)
+    starts = []
+    real = agy_cli.AgySession.start
+    monkeypatch.setattr(agy_cli.AgySession, "start", lambda s: (starts.append(1), real(s))[1])
+    monkeypatch.setattr(b, "_rewarm", lambda: None)
+    b.run_turn("two", record=False)
+    assert "I like tea" in fake_agy()[-1]["prompt"]
+    assert not starts                                            # the user never waited for a cold start
+    b.new_conversation()
+    assert b._carry == ""                                        # never leaks into a new chat
+
+
+def test_retired_model_falls_back_to_the_default(fake_agy, monkeypatch):
+    monkeypatch.setattr(agy_cli, "_REJECTED", set())
+    assert agy_cli.run_once("hi", "r", model="retired")["text"] == "Hello sir."
+    assert agy_cli.model_for(model="retired") == ""              # remembered: no second refusal
+    agy_cli._REJECTED.clear()
+    agy_cli.conf.SETTINGS["antigravity"]["model"] = "retired"
+    b, _ = _brain()
+    assert b.run_turn("hello", record=False) == "Hello sir."
+    b.panic()
+
+
+def test_rules_have_a_trigger_and_are_split_under_agys_limit(tmp_path):
+    """Without the header agy drops the whole persona; past 24000 bytes it cuts the rest off."""
+    rules = "\n".join(f"line {i} \u2014 text" for i in range(4000)) + "\n" + "x" * 50000
+    for _ in range(2):                                           # a rewrite leaves no stale parts
+        paths = agy_cli.write_rules(tmp_path, rules)
+    assert len(paths) > 2 and sorted(tmp_path.glob("*.md")) == sorted(paths)
+    bodies = []
+    for p in paths:
+        raw = p.read_bytes()
+        assert len(raw) < 24000 and raw.startswith(b"---\ntrigger: always_on\n---\n")
+        bodies.append(raw.decode("utf-8").split("---\n", 2)[2])
+    assert "".join(bodies) == rules
+    assert [p.name for p in agy_cli.write_rules(tmp_path, "short")] == ["helios.md"]
+
+
+def test_warm_up_without_the_gate_is_discarded(fake_agy, monkeypatch):
+    monkeypatch.setenv("FAKE_NO_GATE", "1")
+    b, _ = _brain()
+    b.warm()
+    assert not b._session.primed and not b._session.alive()      # the next turn starts a new session
+
+
+def test_gate_timeout_outlasts_the_approval_wait():
+    """agy 1.5.25+: a hook that times out fails OPEN, so the hook must always answer first (125 s)."""
+    h = agy_cli.hooks_config()["helios-permission-gate"]["PreToolUse"][0]["hooks"][0]
+    assert h["timeout"] >= 300
 
 
 def test_tampered_hooks_kill_turn(fake_agy, monkeypatch):

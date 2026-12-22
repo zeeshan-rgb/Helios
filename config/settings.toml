@@ -46,12 +46,14 @@ max_steps = 8           # max tool-call rounds per lite turn
 [antigravity]
 # For engine="antigravity". The official agy binary; blank = find `agy` on PATH.
 bin = "D:/Helios/tools/agy/bin/agy.exe"
-model = ""              # live chat model slug (`agy models`); blank = agy's default (Gemini 3.8 Flash High)
+model = ""              # live chat model slug (`agy models`); blank = agy's default (Gemini Helium High)
 effort = ""             # low | medium | high | max ; blank = agy default
 # Background agents (routines, missions, side tasks) pick a model per router tier:
-light = "gemini-3.8-flash-low"
-medium = "gemini-3.8-flash-medium"
-heavy = "claude-opus-4-6-thinking"   # was gemini-3.1-pro-high (not offered by the account); verified 2026-10-19
+light = "gemini-helium-low"
+medium = "gemini-helium-medium"
+heavy = "gemini-4-hydrogen-high"   # 2026-12-23: Google retired the 3.8/3.1/claude slugs; see `agy models`
+prime = true            # send one tiny hidden message when a new chat's session starts, so YOUR first message
+                        # doesn't wait for agy's 6-23 s setup. Costs ~30k input tokens per new chat/app start.
 digest_chars = 4000     # cap on the per-turn memory digest (it stays in the conversation = quota)
 rotate_context_tokens = 120000   # when a chat's context passes this, continue in a fresh session with a recap (speed); 0 = off
 # Post-turn memory extraction costs one extra agy run per reply (~24k input tokens of agy's own
@@ -246,7 +248,7 @@ barge_threshold = 0.6      # stricter wake bar WHILE speaking (the open mic hear
 dictation_hotkey = "<ctrl>+<alt>+d"   # push-to-talk: transcribe speech into the focused field
 talk_hotkey = "<ctrl>+<alt>+h"        # talk to Helios: same as saying "hey Helios" (chime, then speak)
 listen_sec = 8             # after a wake word / clap / talk key: seconds to wait for you to start
-muted = false
+muted = true
 
 [voice.stt]
 # Speech-to-text (faster-whisper). These override the older flat stt_* keys above, which still work.

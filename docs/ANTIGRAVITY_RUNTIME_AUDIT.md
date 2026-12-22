@@ -242,8 +242,8 @@ MSIX-virtualized `AppData\Local` (invisible to other programs). agy is therefore
 | 3 | Hook `allow` in default headless mode | ❌ does **not** grant. `run_command` is still soft-denied ("headless mode cannot prompt… auto-denied"). `permissionOverrides` doesn't grant either. |
 | 4 | Hook `deny` with `--dangerously-skip-permissions` | ✅ blocked: "tool call denied by pre-tool hook". |
 | 5 | Hook `allow` with `--dangerously-skip-permissions` | ✅ tool ran. |
-| 6 | Hook **crashes** (exit 1) | ✅ **fails closed**: tool blocked ("JSON hook … failed"). |
-| 7 | Hook **times out** (> `timeout`) | ✅ **fails closed**: tool blocked. |
+| 6 | Hook **crashes** (exit 1) | ⚠️ **fails OPEN since agy 1.5.25** (its changelog). Before: **fails closed**: tool blocked ("JSON hook … failed"). |
+| 7 | Hook **times out** (> `timeout`) | ⚠️ **fails OPEN since agy 1.5.25**; timeout raised to 600 s so the hook's own 125 s deny always comes first. Before: **fails closed**: tool blocked. |
 | 8 | Hook exits 0 and **prints nothing** | ⚠️ **fails open**: the tool ran. |
 | 9 | `hooks.json` **invalid**: bad JSON, or one malformed entry anywhere in the file | ⚠️ **fails open**: agy logs "Failed to parse hooks file" and drops the **entire** file; no hook runs and the tool ran. |
 | 10 | `PreInvocation` marker hook (handlers go directly under the event, no matcher) | ✅ the marker is **absent at `init`** and **present at the first model step**, i.e. before any tool can run. PreInvocation can't block, only inject steps. |

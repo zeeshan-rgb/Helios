@@ -24,6 +24,8 @@ class AntigravityBrain(Brain):
         self._session: agy_cli.AgySession | None = None
         self._session_key: str | None = None
         self._last_in = 0          # input tokens of the last live turn (the conversation's size)
+        self._sess_lock = threading.RLock()   # one session start at a time (warm-up vs a turn)
+        self._carry = ""           # recap for the next turn after a between-turns context refresh
 
     def _recap(self, sid: str, n: int = 8) -> str:
         """The last few exchanges, short, to carry into a fresh session when a conversation got big."""
@@ -70,11 +72,16 @@ class AntigravityBrain(Brain):
             s.close()
 
     def _ensure_session(self, model: str, resume: str | None) -> agy_cli.AgySession:
+        with self._sess_lock:
+            return self._ensure_session_locked(model, resume)
+
+    def _ensure_session_locked(self, model: str, resume: str | None) -> agy_cli.AgySession:
         rules = self._rules()
         key = hashlib.sha256(f"{model}\n{rules}".encode("utf-8")).hexdigest()
         s = self._session
         if s is not None and s.alive() and self._session_key == key and \
-                (resume is None or s.conversation_id == resume):
+                (s.conversation_id == resume or (resume is None and s.primed)):
+            # strict: never reuse another chat's session (a primed one has an id but no chat yet)
             return s
         self._close_session()
         handle = agy_cli.prepare_workspace(agy_cli.WORKSPACE, rules)
@@ -86,25 +93,45 @@ class AntigravityBrain(Brain):
 
     def warm(self) -> None:
         """Start the live agy session in the background (app boot) so the first voice turn doesn't
-        pay agy's cold start. Skips if a turn is already running."""
-        if not agy_cli.command() or not self._lock.acquire(blocking=False):
+        pay agy's cold start. Skips if a turn is already running. Never takes the turn lock: a message
+        sent while this runs must wait a moment for the session, not be refused as "busy"."""
+        if not agy_cli.command():
             return
         try:
-            self._ensure_session(agy_cli.model_for("fixed"), self.session_id)
+            with self._sess_lock:
+                if self.busy():
+                    return
+                s = self._ensure_session(agy_cli.model_for("fixed"), self.session_id)
+                # Fresh chats only: a resumed one would get the warm-up message in its history.
+                if agy_cli.cfg().get("prime", True) and self.session_id is None and \
+                        not s.primed and s.conversation_id is None:
+                    ok = agy_cli.prime(s)
+                    conf.log("brain", f"agy session {'primed' if ok else 'could not be primed'}")
         except Exception as e:
             conf.log("brain", f"agy warm-up failed: {e}")
-        finally:
-            self._lock.release()
+
+    def _rewarm(self) -> None:
+        """Replace a session we just closed, in the background. A cold agy start costs ~25 s (measured
+        2026-12-23) against ~5 s for a warm reply, so the user should never be the one waiting for it."""
+        def run():
+            for _ in range(50):            # called at the end of a turn: let it release the turn lock
+                if not self.busy():
+                    break
+                time.sleep(0.1)
+            self.warm()
+        threading.Thread(target=run, daemon=True, name="agy-rewarm").start()
 
     def new_conversation(self) -> None:
         self._close_session()
-        self._last_in = 0
+        self._last_in, self._carry = 0, ""
         super().new_conversation()
+        self._rewarm()
 
     def set_session(self, sid: str | None) -> None:
         self._close_session()
-        self._last_in = 0
+        self._last_in, self._carry = 0, ""
         super().set_session(sid)
+        self._rewarm()
 
     def panic(self) -> None:
         self._close_session()   # also stops background commands agy left running between turns
@@ -132,7 +159,10 @@ class AntigravityBrain(Brain):
         resume = self.session_id if interactive else (session_hold or {}).get("id")
         # A long conversation re-sends its whole history every turn (we measured 250-300k input tokens
         # per reply), which makes every answer slow. Past the threshold, continue in a fresh session
-        # that carries a short recap instead.
+        # that carries a short recap instead. Normally that already happened right after the previous
+        # reply (see the end of this method); this is the fallback.
+        if interactive and not resume and self._carry:
+            prompt = self._carry + prompt
         rotate_at = int(agy_cli.cfg().get("rotate_context_tokens", 120000) or 0)
         if interactive and resume and rotate_at and self._last_in >= rotate_at and not _retry:
             conf.log("brain", f"context {self._last_in} tokens >= {rotate_at}: fresh session with a recap")
@@ -153,6 +183,7 @@ class AntigravityBrain(Brain):
                 agy_cli.SINK_FILE.parent.mkdir(parents=True, exist_ok=True)
                 agy_cli.SINK_FILE.write_text(perm_sink or "", encoding="utf-8")
                 session = self._ensure_session(live_model, resume)
+                session.primed = False
             except Exception as e:
                 self.emit("error", f"Couldn't start the Antigravity CLI: {e}")
                 self.emit("done", {"text": ""})
@@ -175,6 +206,11 @@ class AntigravityBrain(Brain):
             stderr = session.stderr_text() if not session.alive() else ""
             if res.get("gate_failure") or not session.alive():
                 self._close_session()
+            if live_model and not _retry and not res["text"] and agy_cli.model_rejected(live_model, res):
+                self._close_session()
+                self.emit("status", f"Antigravity no longer offers {live_model}; using its default model.")
+                return self._turn(message, record, _retry=True, interactive=interactive,
+                                  perm_sink=perm_sink, session_hold=session_hold)
             # A stale --conversation id: the session dies within seconds, before doing anything.
             # Start fresh once. NEVER after a turn that ran tools or hit the watchdog — that would
             # silently repeat the whole request (it once ran a 10-minute business search twice).
@@ -252,4 +288,12 @@ class AntigravityBrain(Brain):
                 db.add_message(sid, "assistant", final_text or "")
             except Exception as e:  # pragma: no cover
                 conf.log("brain", f"history persist failed: {e}")
+        if interactive and final_text:
+            self._carry = ""
+            if rotate_at and self._last_in >= rotate_at and sid:
+                conf.log("brain", f"context {self._last_in} tokens >= {rotate_at}: refreshing between turns")
+                self._carry = self._recap(sid)
+                self._close_session()
+                self.session_id, self._last_in = None, 0
+                self._rewarm()
         return final_text

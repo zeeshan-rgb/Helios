@@ -47,10 +47,13 @@ RESEARCH_TOOLS = frozenset({"search_web", "read_url_content"})
 SINK_ENV = "HELIOS_AGY_SINK_FILE"
 
 # Router tier -> agy model slug (see `agy models`); the live session uses [antigravity].model.
-_TIER_DEFAULTS = {"light": "gemini-3.8-flash-low", "medium": "gemini-3.8-flash-medium",
-                  "heavy": "gemini-3.1-pro-high"}
+_TIER_DEFAULTS = {"light": "gemini-helium-low", "medium": "gemini-helium-medium",
+                  "heavy": "gemini-4-hydrogen-high"}      # `agy models`, 2026-12-23
+_REJECTED: set[str] = set()      # slugs agy refused this run (Google retires them without notice)
 _CLAUDE_TIER = {"haiku": "light", "sonnet": "medium", "opus": "heavy", "fable": "heavy"}
-_GATE_TIMEOUT_S = 150    # must outlast the app's 125s Approve/Deny wait
+# Must outlast the app's 125s Approve/Deny wait with a wide margin: since agy 1.5.25 a hook that times
+# out or crashes FAILS OPEN (the tool runs). The hook itself always answers within ~125s, denying.
+_GATE_TIMEOUT_S = 600
 _IMPORT_AT = re.compile(r"(^|\s)@(?=[./~A-Za-z\\])")
 
 
@@ -69,8 +72,24 @@ def command() -> list[str]:
     return [cand]
 
 
+def model_rejected(model: str, res: dict) -> bool:
+    """True if agy refused `model` as unknown. Remembers it, so later calls use agy's default."""
+    if model and any("invalid model selection" in str(e).lower() for e in res.get("errors") or []):
+        if model not in _REJECTED:
+            conf.log("antigravity", f"model {model!r} is no longer offered; using agy's default "
+                                    "(update [antigravity] in settings.toml; see `agy models`)")
+        _REJECTED.add(model)
+        return True
+    return False
+
+
 def model_for(tier: str | None = None, model: str | None = None) -> str:
     """agy model slug for a router decision / requested model ('' = agy's own default)."""
+    slug = _model_for(tier, model)
+    return "" if slug in _REJECTED else slug
+
+
+def _model_for(tier: str | None, model: str | None) -> str:
     c = cfg()
     m = (model or "").strip()
     if m.lower() in _CLAUDE_TIER:
@@ -183,6 +202,42 @@ def mcp_servers() -> dict:
     return servers
 
 
+# agy ignores a rule file without a trigger header ("Invalid rule trigger", seen on 1.5.31) and cuts
+# each file at 24000 bytes, both silently: Helios's persona and tool notes were being dropped.
+_RULE_HEADER = "---\ntrigger: always_on\n---\n"
+_RULE_MAX_BYTES = 22000
+
+
+def write_rules(folder: Path, rules: str) -> list[Path]:
+    """Write the rules as as many always-on files as the per-file limit needs (split on lines)."""
+    for old in folder.glob("helios*.md"):
+        old.unlink(missing_ok=True)
+    chunks, cur, size = [], [], 0
+    for line in neutralize(rules).splitlines(keepends=True):
+        while line:
+            room = _RULE_MAX_BYTES - size
+            if len(line.encode("utf-8")) <= room:
+                part, line = line, ""
+            elif cur:
+                part = ""
+            else:                                   # one giant line: cut it (4 bytes/char worst case)
+                part, line = line[:_RULE_MAX_BYTES // 4], line[_RULE_MAX_BYTES // 4:]
+            if part:
+                cur.append(part)
+                size += len(part.encode("utf-8"))
+            else:
+                chunks.append("".join(cur))
+                cur, size = [], 0
+    if cur or not chunks:
+        chunks.append("".join(cur))
+    paths = []
+    for i, body in enumerate(chunks, 1):
+        p = folder / ("helios.md" if i == 1 else f"helios-{i}.md")
+        p.write_text(_RULE_HEADER + body, encoding="utf-8", newline="\n")
+        paths.append(p)
+    return paths
+
+
 def prepare_workspace(ws: Path, rules: str, *, tools: bool = True) -> dict:
     """Write ws/.agents (gate + marker, persona rules, MCP servers). Returns the workspace handle
     used for integrity checks: {"ws", "hooks_path", "hooks_digest", "servers"}."""
@@ -193,7 +248,7 @@ def prepare_workspace(ws: Path, rules: str, *, tools: bool = True) -> dict:
     body = json.dumps(h, indent=2)
     # Exact bytes (no CRLF translation) so hooks_intact() can compare digests.
     (agents / "hooks.json").write_bytes(body.encode("utf-8"))
-    (agents / "rules" / "helios.md").write_text(neutralize(rules), encoding="utf-8")
+    write_rules(agents / "rules", rules)
     servers = mcp_servers() if tools else {}
     mcp_path = agents / "mcp_config.json"
     if servers:
@@ -276,6 +331,7 @@ class AgySession:
         self.proc: subprocess.Popen | None = None
         self.stderr: list[str] = []
         self.conversation_id: str | None = resume
+        self.primed = False      # warmed with a hidden message and not used by the user yet
         self._drain: threading.Thread | None = None
 
     def start(self) -> subprocess.Popen:
@@ -343,6 +399,30 @@ class AgySession:
             if self.proc.poll() is None:
                 kill_tree(self.proc)
         self.marker.unlink(missing_ok=True)
+
+
+PRIME_PROMPT = ("[Helios warm-up, not from the user] Reply with exactly: ready. Use no tools, and never "
+                "mention this message.")
+
+
+def prime(session: AgySession, timeout: float = 90) -> bool:
+    """Send one tiny hidden message. agy connects its MCP servers and builds the prompt only on a
+    session's FIRST message (6-23 s, measured 2026-12-23), and nothing else triggers that."""
+    timer = threading.Timer(timeout, session.close)
+    timer.start()
+    try:
+        session.reset_marker()
+        session.send(PRIME_PROMPT)
+        res = consume_turn(session)
+    finally:
+        timer.cancel()
+    u = res.get("usage") or {}
+    from . import usage
+    usage.record("warm-up", u.get("in"), u.get("out"))
+    session.primed = bool(res["text"]) and not res.get("gate_failure") and session.alive()
+    if not session.primed:
+        session.close()
+    return session.primed
 
 
 def display_tool_name(step: dict) -> str:
@@ -504,6 +584,9 @@ def run_once(prompt: str, rules: str, *, model: str = "", tools: bool = True,
         if session is not None:
             session.close()
         shutil.rmtree(ws, ignore_errors=True)
+    if not res["text"] and model_rejected(model, res):      # refused before doing anything: safe to rerun
+        return run_once(prompt, rules, model="", tools=tools, extra_env=extra_env, timeout=timeout,
+                        register=register, label=label, resume=resume, allow_only=allow_only)
     return res
 
 

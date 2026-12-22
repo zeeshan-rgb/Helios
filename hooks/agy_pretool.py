@@ -7,8 +7,8 @@ Helios rule applies unchanged: panic stop, screen lock, SSRF block, YOLO, allow/
 Approve/Deny prompt in the UI / Telegram / voice.
 
 Helios runs agy with --dangerously-skip-permissions (a hook "allow" can't grant a headless permission),
-so THIS hook is the only gate. Verified agy behaviour: a crashing or timed-out hook blocks the tool,
-but a hook that exits 0 with no output lets it run — so this script must ALWAYS print a decision.
+so THIS hook is the only gate. Verified agy behaviour: since agy 1.5.25 a crashing or timed-out hook
+lets the tool RUN, like one that exits 0 with no output — so this script must ALWAYS print a decision.
 """
 
 from __future__ import annotations

@@ -60,7 +60,7 @@ def test_provider_quota_is_never_invented(env, monkeypatch):
     monkeypatch.setattr(conf, "brain_engine", lambda: "antigravity")
     monkeypatch.setattr(dashboard, "engine_health",
                         lambda force=False: {"engine": "antigravity", "ok": True, "detail": "2 models", "at": None,
-                                             "models": [{"id": "gemini-3.8-flash-low", "name": "x"}]})
+                                             "models": [{"id": "gemini-helium-low", "name": "x"}]})
     usage.record("research:topic", 5000, 500)
     L = dashboard.limits()
     p = L["provider"]
